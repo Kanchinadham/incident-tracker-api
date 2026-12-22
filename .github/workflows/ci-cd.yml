@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build container
         run: docker build -t app:ci .
       - name: Start application
@@ -30,16 +30,32 @@ jobs:
         run: |
           docker logs app-ci || true
           docker rm -f app-ci || true
-  publish:
+  deliver:
     needs: test
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Package image
+        run: |
+          docker build -t "$IMAGE_NAME:$GITHUB_SHA" -t "$IMAGE_NAME:main" .
+          docker save "$IMAGE_NAME:$GITHUB_SHA" "$IMAGE_NAME:main" | gzip > container-image.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: container-image-${{ github.sha }}
+          path: container-image.tar.gz
+          retention-days: 7
+  publish:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.PUBLISH_GHCR == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build and publish commit and main tags
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -47,7 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
-          docker build -t "$IMAGE_NAME:$GITHUB_SHA" -t "$IMAGE_NAME:main" .
+          docker build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" -t "$IMAGE_NAME:$GITHUB_SHA" -t "$IMAGE_NAME:main" .
           docker push "$IMAGE_NAME:$GITHUB_SHA"
           docker push "$IMAGE_NAME:main"
   deploy_aws:
@@ -63,7 +79,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Configure short-lived AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
