@@ -1,0 +1,89 @@
+name: CI and container delivery
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy_aws:
+        description: Deploy to configured AWS account (may incur charges)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+env:
+  IMAGE_NAME: ghcr.io/kanchinadham/incident-tracker-api
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build container
+        run: docker build -t app:ci .
+      - name: Start application
+        run: docker run -d --name app-ci -p 127.0.0.1:18080:8080 app:ci
+      - name: Smoke test from outside container
+        run: python3 smoke_test.py
+      - name: Container logs and cleanup
+        if: always()
+        run: |
+          docker logs app-ci || true
+          docker rm -f app-ci || true
+  publish:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and publish commit and main tags
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
+          docker build -t "$IMAGE_NAME:$GITHUB_SHA" -t "$IMAGE_NAME:main" .
+          docker push "$IMAGE_NAME:$GITHUB_SHA"
+          docker push "$IMAGE_NAME:main"
+  deploy_aws:
+    needs: test
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_aws && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: aws
+    concurrency:
+      group: aws-incident-tracker-api
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure short-lived AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ vars.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      - name: Push SHA-tagged image to existing ECR repository and deploy ECS
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          ECR_REPOSITORY: ${{ vars.AWS_ECR_REPOSITORY }}
+          EXECUTION_ROLE: ${{ vars.AWS_ECS_EXECUTION_ROLE_ARN }}
+          SUBNET_IDS: ${{ vars.AWS_SUBNET_IDS }}
+          SECURITY_GROUP: ${{ vars.AWS_SECURITY_GROUP_ID }}
+        run: |
+          set -euo pipefail
+          : "${AWS_REGION:?Missing AWS_REGION}" "${ECR_REPOSITORY:?Missing AWS_ECR_REPOSITORY}" "${EXECUTION_ROLE:?Missing AWS_ECS_EXECUTION_ROLE_ARN}" "${SUBNET_IDS:?Missing AWS_SUBNET_IDS}" "${SECURITY_GROUP:?Missing AWS_SECURITY_GROUP_ID}"
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          REGISTRY="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+          aws ecr describe-repositories --repository-names "$ECR_REPOSITORY" >/dev/null
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+          IMAGE="$REGISTRY/$ECR_REPOSITORY:$GITHUB_SHA"
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+          aws cloudformation deploy --template-file ecs.yaml --stack-name incident-tracker-api-demo --parameter-overrides "ImageUri=$IMAGE" "ExecutionRoleArn=$EXECUTION_ROLE" "SubnetIds=$SUBNET_IDS" "SecurityGroupId=$SECURITY_GROUP" --no-fail-on-empty-changeset
