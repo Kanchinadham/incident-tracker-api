@@ -13,7 +13,7 @@ In another terminal, run `APP_URL=http://127.0.0.1:8080 python3 smoke_test.py` a
 
 ## Kubernetes
 
-CI publishes images to GHCR after tests pass on main. Ensure the package is public or configure a registry pull secret in your cluster. For reproducible releases replace the manifest's main tag with the SHA tag published by CI. Use a development namespace in an already configured cluster.
+CI packages a Docker image archive after tests pass on main. Download and decompress the container-image artifact from the Actions run, then use `docker load -i container-image.tar` and import the image into your development cluster or push it to a registry. Alternatively, enable optional GHCR publishing (see below). Ensure the package is public or configure a registry pull secret in your cluster. For reproducible releases replace the manifest's main tag with the SHA tag published by CI. Use a development namespace in an already configured cluster.
 
 ```sh
 kubectl apply -f k8s.yaml
@@ -26,7 +26,7 @@ The ClusterIP service is internal. Do not expose these unauthenticated prototype
 ## GitHub Actions
 
 - Pull requests and main pushes build the Docker image and run HTTP smoke tests.
-- Successful main runs publish main and SHA-tagged images to GitHub Container Registry.
+- Successful main runs upload a gzip-compressed Docker image archive as a GitHub Actions artifact (7-day retention). To enable GHCR main and SHA-tagged publishing, ensure the repository has permission to publish packages, then set the repository Actions variable `PUBLISH_GHCR` to `true`. The first registry push was denied; it remains opt-in until package access is resolved.
 - AWS deploy only runs when a maintainer manually dispatches the workflow on main with **deploy_aws** enabled. Configure the GitHub environment named **aws** with deployment reviewers if available.
 
 ## AWS ECS Fargate (manual, may incur AWS charges)
@@ -55,4 +55,4 @@ ECR images, any existing NAT, subnets and IAM roles are outside the stack; manag
 
 ## Verification status
 
-Source application smoke tests were executed locally. Container builds, cluster rollout and AWS deployment require their respective runtimes/accounts. The pipeline runs the container smoke test in GitHub Actions.
+Source application smoke tests were executed locally. The initial GitHub Actions Docker build and smoke-test job passed. Registry pushes were denied, so GHCR publishing is optional. Kubernetes rollout and AWS deployment have not been executed.
